@@ -1,0 +1,128 @@
+// src/pages/dashboard/Orders.jsx
+import React, { useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ordersAPI } from '../../api/client';
+import { useAuthStore } from '../../store';
+import toast from 'react-hot-toast';
+
+const statusColor = { pending:'#ffc107', confirmed:'#6c63ff', processing:'#f7971e', shipped:'#2193b0', delivered:'#43e97b', cancelled:'#ff6584', refunded:'#888899' };
+const statusLabel = { pending:'جديد', confirmed:'مؤكد', processing:'جاري التجهيز', shipped:'في الطريق', delivered:'مُسلَّم', cancelled:'ملغي', refunded:'مُسترجع' };
+const payLabel = { unpaid:'غير مدفوع', paid:'مدفوع', refunded:'مُسترجع', failed:'فشل' };
+const payColor = { unpaid:'#ffc107', paid:'#43e97b', refunded:'#888899', failed:'#ff6584' };
+
+const S = {
+  wrap: { fontFamily:'Tajawal,sans-serif', direction:'rtl', color:'#e8e8f0' },
+  card: { background:'#13131a', border:'1px solid #2a2a3d', borderRadius:16, padding:24, marginBottom:20 },
+  table: { width:'100%', borderCollapse:'collapse' },
+  th: { textAlign:'right', padding:'12px 14px', fontSize:13, color:'#888899', fontWeight:600, borderBottom:'1px solid #2a2a3d' },
+  td: { padding:'13px 14px', fontSize:14, borderBottom:'1px solid rgba(42,42,61,0.4)', verticalAlign:'middle' },
+  badge: (c) => ({ display:'inline-block', padding:'4px 10px', borderRadius:50, fontSize:12, fontWeight:600, background:c+'26', color:c }),
+  select: { background:'#1c1c28', border:'1px solid #2a2a3d', color:'#e8e8f0', padding:'5px 10px', borderRadius:8, fontFamily:'Tajawal,sans-serif', fontSize:13, cursor:'pointer', outline:'none' },
+  filterRow: { display:'flex', gap:12, marginBottom:20, flexWrap:'wrap', alignItems:'center' },
+  filterInput: { padding:'9px 14px', background:'#1c1c28', border:'1px solid #2a2a3d', borderRadius:12, color:'#e8e8f0', fontFamily:'Tajawal,sans-serif', fontSize:14, outline:'none', flex:1, minWidth:200 },
+};
+
+export default function DashboardOrders() {
+  const { store } = useAuthStore();
+  const qc = useQueryClient();
+  const [statusFilter, setStatusFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [expandedOrder, setExpandedOrder] = useState(null);
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['orders', store?.id, statusFilter, search],
+    queryFn: () => ordersAPI.storeOrders(store?.id, { status: statusFilter, search, limit: 50 }).then(r => r.data),
+    enabled: !!store?.id
+  });
+
+  const updateMut = useMutation({
+    mutationFn: ({ id, status }) => ordersAPI.updateStatus(id, { status }),
+    onSuccess: () => { qc.invalidateQueries(['orders']); toast.success('تم تحديث حالة الطلب'); },
+    onError: (e) => toast.error(e.message)
+  });
+
+  const orders = data?.orders || [];
+
+  return (
+    <div style={S.wrap}>
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:28 }}>
+        <h1 style={{ fontSize:26, fontWeight:800 }}>الطلبات 🛍️ <span style={{ fontSize:16, color:'#888899', fontWeight:400 }}>({data?.total || 0})</span></h1>
+      </div>
+
+      {/* Filters */}
+      <div style={S.filterRow}>
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="🔍 ابحث باسم العميل أو رقم الطلب..." style={S.filterInput} />
+        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={S.select}>
+          <option value="">كل الحالات</option>
+          {Object.entries(statusLabel).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </div>
+
+      <div style={S.card}>
+        {isLoading ? <div style={{ textAlign:'center', padding:40, color:'#888899' }}>⏳ جاري التحميل...</div> :
+         orders.length === 0 ? (
+          <div style={{ textAlign:'center', padding:60, color:'#888899' }}>
+            <div style={{ fontSize:48, marginBottom:16 }}>📭</div>
+            <p>لا توجد طلبات{statusFilter ? ` بحالة "${statusLabel[statusFilter]}"` : ''}</p>
+          </div>
+        ) : (
+          <table style={S.table}>
+            <thead>
+              <tr>{['رقم الطلب','العميل','المنتجات','المبلغ','الدفع','الحالة','التاريخ'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr>
+            </thead>
+            <tbody>
+              {orders.map(o => (
+                <React.Fragment key={o.id}>
+                  <tr onClick={() => setExpandedOrder(expandedOrder === o.id ? null : o.id)} style={{ cursor:'pointer' }}>
+                    <td style={{ ...S.td, fontWeight:700 }}>{o.order_number}</td>
+                    <td style={S.td}>
+                      <div style={{ fontWeight:600 }}>{o.customer_name}</div>
+                      <div style={{ fontSize:12, color:'#888899' }}>{o.customer_email}</div>
+                    </td>
+                    <td style={{ ...S.td, color:'#888899', fontSize:13 }}>
+                      {Array.isArray(o.items) ? o.items.map(i => i.name).join(', ').slice(0, 40) + (o.items.length > 2 ? '...' : '') : '-'}
+                    </td>
+                    <td style={{ ...S.td, fontWeight:700, color:'#6c63ff' }}>{o.total} ر.س</td>
+                    <td style={S.td}><span style={S.badge(payColor[o.payment_status] || '#888')}>{payLabel[o.payment_status] || o.payment_status}</span></td>
+                    <td style={S.td}>
+                      <select value={o.status} onChange={e => { e.stopPropagation(); updateMut.mutate({ id: o.id, status: e.target.value }); }} style={S.select} onClick={e => e.stopPropagation()}>
+                        {Object.entries(statusLabel).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
+                      </select>
+                    </td>
+                    <td style={{ ...S.td, color:'#888899', fontSize:13 }}>{new Date(o.created_at).toLocaleDateString('ar')}</td>
+                  </tr>
+                  {expandedOrder === o.id && (
+                    <tr>
+                      <td colSpan={7} style={{ padding:'0 14px 14px', background:'rgba(28,28,40,0.5)' }}>
+                        <div style={{ padding:16, borderRadius:12, background:'#1c1c28', marginTop:8 }}>
+                          <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:20, fontSize:14 }}>
+                            <div>
+                              <div style={{ fontWeight:700, marginBottom:8, color:'#888899' }}>معلومات التوصيل</div>
+                              {o.shipping_address && Object.entries(o.shipping_address).map(([k,v]) => (
+                                <div key={k} style={{ marginBottom:4 }}><span style={{ color:'#888899' }}>{k}: </span>{v}</div>
+                              ))}
+                            </div>
+                            <div>
+                              <div style={{ fontWeight:700, marginBottom:8, color:'#888899' }}>المنتجات</div>
+                              {(Array.isArray(o.items) ? o.items : []).map((item, i) => (
+                                <div key={i} style={{ display:'flex', justifyContent:'space-between', marginBottom:4 }}>
+                                  <span>{item.name} ×{item.qty}</span>
+                                  <span style={{ color:'#6c63ff' }}>{item.total || item.price * item.qty} ر.س</span>
+                                </div>
+                              ))}
+                              {o.notes && <div style={{ marginTop:8, color:'#888899' }}>ملاحظات: {o.notes}</div>}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,13 @@
+{
+  "name": "markethub",
+  "version": "1.0.0",
+  "description": "MarketHub - E-commerce Platform like Salla",
+  "scripts": {
+    "install:all": "cd backend && npm install && cd ../frontend && npm install",
+    "start": "cd backend && npm start",
+    "dev:backend": "cd backend && npm run dev",
+    "dev:frontend": "cd frontend && npm start",
+    "build:frontend": "cd frontend && npm run build",
+    "setup": "npm run install:all && echo '✅ Installation complete! Configure .env then run: npm start'"
+  }
+}

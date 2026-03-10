@@ -1,0 +1,150 @@
+// routes/stores.js
+const express = require('express');
+const router = express.Router();
+const { pool } = require('../config/database');
+const { authenticate, ownStore } = require('../middleware/auth');
+const { upload, processStoreLogo } = require('../middleware/upload');
+const slugify = require('slugify');
+
+// GET /api/stores - List all active stores (public)
+router.get('/', async (req, res) => {
+  try {
+    const { page = 1, limit = 12, category, search } = req.query;
+    const offset = (page - 1) * limit;
+    let query = `
+      SELECT s.*, u.name as owner_name,
+        COUNT(DISTINCT p.id) as product_count,
+        COUNT(DISTINCT o.id) as order_count
+      FROM stores s
+      JOIN users u ON s.owner_id = u.id
+      LEFT JOIN products p ON p.store_id = s.id AND p.is_active = true
+      LEFT JOIN orders o ON o.store_id = s.id
+      WHERE s.is_active = true
+    `;
+    const params = [];
+    if (category) { params.push(category); query += ` AND s.category = $${params.length}`; }
+    if (search) { params.push(`%${search}%`); query += ` AND (s.name ILIKE $${params.length} OR s.description ILIKE $${params.length})`; }
+    query += ` GROUP BY s.id, u.name ORDER BY s.is_featured DESC, s.total_sales DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+    params.push(limit, offset);
+
+    const result = await pool.query(query, params);
+    const countResult = await pool.query(`SELECT COUNT(*) FROM stores WHERE is_active = true${category ? ` AND category = '${category}'` : ''}`);
+    res.json({ stores: result.rows, total: parseInt(countResult.rows[0].count), page: parseInt(page), limit: parseInt(limit) });
+  } catch (err) {
+    res.status(500).json({ error: 'خطأ في جلب المتاجر' });
+  }
+});
+
+// GET /api/stores/:slug - Get single store by slug (public)
+router.get('/:slug', async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT s.*, u.name as owner_name, u.email as owner_email
+      FROM stores s JOIN users u ON s.owner_id = u.id
+      WHERE s.slug = $1 AND s.is_active = true
+    `, [req.params.slug]);
+
+    if (!result.rows.length) return res.status(404).json({ error: 'المتجر غير موجود' });
+    const store = result.rows[0];
+
+    // Track visit
+    await pool.query(
+      `INSERT INTO analytics (store_id, event_type, ip_address) VALUES ($1, 'store_visit', $2)`,
+      [store.id, req.ip]
+    ).catch(() => {});
+
+    res.json(store);
+  } catch (err) {
+    res.status(500).json({ error: 'خطأ في جلب المتجر' });
+  }
+});
+
+// GET /api/stores/my/dashboard - Merchant dashboard data
+router.get('/my/dashboard', authenticate, async (req, res) => {
+  try {
+    const store = await pool.query('SELECT * FROM stores WHERE owner_id = $1', [req.user.id]);
+    if (!store.rows.length) return res.status(404).json({ error: 'المتجر غير موجود' });
+    const storeId = store.rows[0].id;
+
+    // Stats
+    const [products, orders, revenue, customers, recentOrders, topProducts, weeklyRevenue] = await Promise.all([
+      pool.query('SELECT COUNT(*) FROM products WHERE store_id = $1', [storeId]),
+      pool.query('SELECT COUNT(*) FROM orders WHERE store_id = $1', [storeId]),
+      pool.query(`SELECT COALESCE(SUM(total), 0) as total FROM orders WHERE store_id = $1 AND payment_status = 'paid'`, [storeId]),
+      pool.query(`SELECT COUNT(DISTINCT customer_email) FROM orders WHERE store_id = $1`, [storeId]),
+      pool.query(`SELECT * FROM orders WHERE store_id = $1 ORDER BY created_at DESC LIMIT 5`, [storeId]),
+      pool.query(`SELECT p.name, p.thumbnail, p.price, p.total_sold FROM products p WHERE p.store_id = $1 ORDER BY total_sold DESC LIMIT 5`, [storeId]),
+      pool.query(`
+        SELECT DATE_TRUNC('day', created_at) as day, COALESCE(SUM(total), 0) as revenue, COUNT(*) as orders
+        FROM orders WHERE store_id = $1 AND created_at >= NOW() - INTERVAL '7 days'
+        GROUP BY day ORDER BY day
+      `, [storeId]),
+    ]);
+
+    res.json({
+      store: store.rows[0],
+      stats: {
+        products: parseInt(products.rows[0].count),
+        orders: parseInt(orders.rows[0].count),
+        revenue: parseFloat(revenue.rows[0].total),
+        customers: parseInt(customers.rows[0].count),
+      },
+      recentOrders: recentOrders.rows,
+      topProducts: topProducts.rows,
+      weeklyRevenue: weeklyRevenue.rows,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'خطأ في جلب بيانات لوحة التحكم' });
+  }
+});
+
+// PUT /api/stores/:storeId - Update store settings
+router.put('/:storeId', authenticate, ownStore, upload.single('logo'), processStoreLogo, async (req, res) => {
+  try {
+    const { name, description, category, color, whatsapp, instagram, snapchat, currency } = req.body;
+    const updates = [];
+    const values = [];
+
+    if (name) { values.push(name); updates.push(`name = $${values.length}`); }
+    if (description !== undefined) { values.push(description); updates.push(`description = $${values.length}`); }
+    if (category) { values.push(category); updates.push(`category = $${values.length}`); }
+    if (color) { values.push(color); updates.push(`color = $${values.length}`); }
+    if (whatsapp !== undefined) { values.push(whatsapp); updates.push(`whatsapp = $${values.length}`); }
+    if (instagram !== undefined) { values.push(instagram); updates.push(`instagram = $${values.length}`); }
+    if (snapchat !== undefined) { values.push(snapchat); updates.push(`snapchat = $${values.length}`); }
+    if (currency) { values.push(currency); updates.push(`currency = $${values.length}`); }
+    if (req.logoUrl) { values.push(req.logoUrl); updates.push(`logo_url = $${values.length}`); }
+
+    if (!updates.length) return res.status(400).json({ error: 'لا توجد تغييرات' });
+
+    values.push(req.params.storeId);
+    const result = await pool.query(
+      `UPDATE stores SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    res.json({ message: 'تم تحديث المتجر بنجاح', store: result.rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: 'خطأ في تحديث المتجر' });
+  }
+});
+
+// GET /api/stores/:storeId/analytics
+router.get('/:storeId/analytics', authenticate, ownStore, async (req, res) => {
+  try {
+    const { period = '7' } = req.query;
+    const result = await pool.query(`
+      SELECT DATE_TRUNC('day', created_at) as date,
+        COUNT(CASE WHEN event_type = 'store_visit' THEN 1 END) as visits,
+        COUNT(CASE WHEN event_type = 'product_view' THEN 1 END) as product_views
+      FROM analytics
+      WHERE store_id = $1 AND created_at >= NOW() - INTERVAL '${parseInt(period)} days'
+      GROUP BY date ORDER BY date
+    `, [req.params.storeId]);
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: 'خطأ في جلب التحليلات' });
+  }
+});
+
+module.exports = router;

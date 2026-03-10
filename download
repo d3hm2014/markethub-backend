@@ -1,0 +1,122 @@
+// src/pages/dashboard/Overview.jsx
+import React from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { storesAPI } from '../../api/client';
+import { useAuthStore } from '../../store';
+import { TrendingUp, ShoppingBag, Package, Users, ExternalLink } from 'lucide-react';
+
+const S = {
+  wrap: { fontFamily:'Tajawal,sans-serif', direction:'rtl', color:'#e8e8f0' },
+  header: { display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:32 },
+  h1: { fontSize:28, fontWeight:800 },
+  btn: { padding:'10px 24px', background:'linear-gradient(135deg,#6c63ff,#9b59b6)', border:'none', color:'#fff', borderRadius:50, cursor:'pointer', fontFamily:'Tajawal,sans-serif', fontSize:14, fontWeight:600, display:'flex', alignItems:'center', gap:8 },
+  grid4: { display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(200px,1fr))', gap:20, marginBottom:28 },
+  card: { background:'#13131a', border:'1px solid #2a2a3d', borderRadius:16, padding:24 },
+  statIcon: { fontSize:32, marginBottom:12 },
+  statVal: { fontSize:32, fontWeight:900, marginBottom:4 },
+  statLabel: { fontSize:13, color:'#888899' },
+  table: { width:'100%', borderCollapse:'collapse' },
+  th: { textAlign:'right', padding:'12px 16px', fontSize:13, color:'#888899', fontWeight:600, borderBottom:'1px solid #2a2a3d' },
+  td: { padding:'14px 16px', fontSize:14, borderBottom:'1px solid rgba(42,42,61,0.5)' },
+  badge: (color) => ({ display:'inline-block', padding:'4px 12px', borderRadius:50, fontSize:12, fontWeight:600, background:color+'26', color }),
+  chartWrap: { display:'flex', alignItems:'flex-end', gap:8, height:180, padding:'16px 0' },
+  bar: (pct, color='#6c63ff') => ({ flex:1, borderRadius:'8px 8px 0 0', background:`linear-gradient(180deg,${color},${color}44)`, height:`${Math.max(pct, 3)}%`, minHeight:4, transition:'height .5s' }),
+};
+
+const statusColor = { pending:'#ffc107', confirmed:'#6c63ff', processing:'#f7971e', shipped:'#2193b0', delivered:'#43e97b', cancelled:'#ff6584', refunded:'#888899' };
+const statusLabel = { pending:'جديد', confirmed:'مؤكد', processing:'جاري التجهيز', shipped:'في الطريق', delivered:'مُسلَّم', cancelled:'ملغي', refunded:'مُسترجع' };
+
+export default function Overview() {
+  const { store } = useAuthStore();
+  const { data, isLoading } = useQuery({ queryKey: ['dashboard'], queryFn: () => storesAPI.dashboard().then(r => r.data), refetchInterval: 30000 });
+
+  if (isLoading) return <div style={{ textAlign:'center', padding:80, color:'#888899' }}>⏳ جاري التحميل...</div>;
+
+  const { stats, recentOrders = [], weeklyRevenue = [] } = data || {};
+  const maxRevenue = Math.max(...weeklyRevenue.map(d => parseFloat(d.revenue) || 0), 1);
+
+  const days = ['الأحد','الإثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+
+  return (
+    <div style={S.wrap}>
+      <div style={S.header}>
+        <h1 style={S.h1}>نظرة عامة 📊</h1>
+        <button style={S.btn} onClick={() => window.open(`/store/${store?.slug}`, '_blank')}>
+          <ExternalLink size={16} /> معاينة المتجر
+        </button>
+      </div>
+
+      {/* Stats */}
+      <div style={S.grid4}>
+        {[
+          { icon:'💰', val:`${(stats?.revenue || 0).toLocaleString('ar')} ر.س`, label:'إجمالي المبيعات', color:'#43e97b' },
+          { icon:'🛍️', val:stats?.orders || 0, label:'الطلبات', color:'#6c63ff' },
+          { icon:'📦', val:stats?.products || 0, label:'المنتجات', color:'#f7971e' },
+          { icon:'👥', val:stats?.customers || 0, label:'العملاء', color:'#ff6584' },
+        ].map((s, i) => (
+          <div key={i} style={S.card}>
+            <div style={{ fontSize:32, marginBottom:12 }}>{s.icon}</div>
+            <div style={{ fontSize:30, fontWeight:900, marginBottom:4, color:s.color }}>{s.val}</div>
+            <div style={{ fontSize:13, color:'#888899' }}>{s.label}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Chart */}
+      <div style={{ ...S.card, marginBottom:24 }}>
+        <h3 style={{ fontSize:17, fontWeight:700, marginBottom:16 }}>📈 المبيعات (آخر 7 أيام)</h3>
+        {weeklyRevenue.length > 0 ? (
+          <>
+            <div style={S.chartWrap}>
+              {weeklyRevenue.map((d, i) => (
+                <div key={i} style={{ flex:1, display:'flex', flexDirection:'column', alignItems:'center', gap:8, height:'100%', justifyContent:'flex-end' }}>
+                  <div style={{ fontSize:11, color:'#888899' }}>{parseFloat(d.revenue) > 0 ? Math.round(d.revenue) : ''}</div>
+                  <div style={S.bar((parseFloat(d.revenue) / maxRevenue) * 100)} />
+                </div>
+              ))}
+            </div>
+            <div style={{ display:'flex', gap:8 }}>
+              {weeklyRevenue.map((d, i) => (
+                <div key={i} style={{ flex:1, textAlign:'center', fontSize:11, color:'#888899' }}>
+                  {new Date(d.day).toLocaleDateString('ar', { weekday:'short' })}
+                </div>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div style={{ textAlign:'center', padding:40, color:'#888899' }}>لا توجد مبيعات هذا الأسبوع بعد</div>
+        )}
+      </div>
+
+      {/* Recent Orders */}
+      <div style={S.card}>
+        <h3 style={{ fontSize:17, fontWeight:700, marginBottom:20 }}>🕐 آخر الطلبات</h3>
+        {recentOrders.length > 0 ? (
+          <table style={S.table}>
+            <thead>
+              <tr>
+                {['رقم الطلب','العميل','المبلغ','الحالة','التاريخ'].map(h => <th key={h} style={S.th}>{h}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {recentOrders.map(o => (
+                <tr key={o.id}>
+                  <td style={{ ...S.td, fontWeight:700 }}>{o.order_number}</td>
+                  <td style={S.td}>{o.customer_name}</td>
+                  <td style={{ ...S.td, fontWeight:700, color:'#6c63ff' }}>{o.total} ر.س</td>
+                  <td style={S.td}><span style={S.badge(statusColor[o.status] || '#888')}>{statusLabel[o.status] || o.status}</span></td>
+                  <td style={{ ...S.td, color:'#888899' }}>{new Date(o.created_at).toLocaleDateString('ar')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <div style={{ textAlign:'center', padding:40, color:'#888899' }}>
+            <div style={{ fontSize:48, marginBottom:16 }}>🛍️</div>
+            <p>لا توجد طلبات بعد. أضف منتجات وشارك متجرك!</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
